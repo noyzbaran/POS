@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>POS</title>
+<style>
+:root{--pu:#6161dd;--bg:#f4f4fa;--fg:#222;--card:#fff;--bd:#d8d8e6}
+@media(prefers-color-scheme:dark){:root{--bg:#16161d;--fg:#e8e8f0;--card:#22222c;--bd:#3a3a4a}}
+*{box-sizing:border-box}body{margin:0;font:15px system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+header{background:var(--pu);color:#fff;padding:10px 18px;display:flex;justify-content:space-between;align-items:center;gap:12px}
+h1{margin:0;font-size:22px}h2{margin-top:0}small{opacity:.75}
+button,input,select{font:inherit;padding:7px 10px;border:1px solid var(--bd);border-radius:6px;background:var(--card);color:var(--fg)}
+button{cursor:pointer}button.pri{background:var(--pu);color:#fff;border-color:var(--pu)}button:disabled{opacity:.45;cursor:default}
+nav{display:flex;gap:4px;padding:8px 18px 0;flex-wrap:wrap}nav button{border-radius:6px 6px 0 0}nav .on{background:var(--pu);color:#fff}
+main,#pane{padding:16px 18px}.cash{display:grid;grid-template-columns:1fr 340px;gap:16px}@media(max-width:800px){.cash{grid-template-columns:1fr}}
+aside,.card{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:10px}
+label{display:flex;flex-direction:column;gap:3px;font-weight:600;font-size:13px}.row{display:flex;gap:6px}.row select{flex:1}
+table{width:100%;border-collapse:collapse;background:var(--card)}th,td{padding:7px 9px;border-bottom:1px solid var(--bd);text-align:left}th{background:var(--pu);color:#fff;position:sticky;top:0}
+tr.sel{outline:2px solid var(--pu)}tr.low td{color:#c0392b;font-weight:600}td input.q{width:80px}
+.box{display:flex;justify-content:space-between;align-items:center;border:2px solid var(--pu);border-radius:8px;padding:8px 12px}.box b{font-size:20px}
+.err{color:#c0392b;font-weight:600;min-height:1em}.keys{font-size:12px;opacity:.7}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}.full{grid-column:1/-1;margin:6px 0 0}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}.stats .card b{font-size:26px}
+.login{max-width:340px;margin:12vh auto;background:var(--card);border-radius:12px;border:3px solid var(--pu);padding:24px;display:flex;flex-direction:column;gap:12px}
+dialog{border:1px solid var(--bd);border-radius:10px;background:var(--card);color:var(--fg);min-width:320px;max-width:92vw}dialog form,dialog>*{display:flex;flex-direction:column;gap:8px}
+dialog menu{flex-direction:row;justify-content:flex-end;padding:0;margin:8px 0 0}.res{display:flex;justify-content:space-between;gap:8px;padding:8px;border-bottom:1px solid var(--bd);cursor:pointer}.res:hover{background:var(--bg)}
+#rc{font-family:monospace}#rc table{background:none}#rc td:last-child{text-align:right}
+@media print{body>*:not(dialog),dialog menu{display:none!important}dialog{border:0;position:static}}
+</style></head><body><div id="app"></div>
+<script>
+const $=s=>document.querySelector(s),app=$('#app');
+const money=n=>(+n||0).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function api(p,m='GET',b){const r=await fetch('/api/'+p,{method:m,headers:{'Content-Type':'application/json'},body:b?JSON.stringify(b):undefined});
+ const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||r.statusText);return d}
+function modal(h){const d=document.createElement('dialog');d.innerHTML=h;document.body.append(d);d.addEventListener('close',()=>d.remove());d.showModal();return d}
+let me=null,store={},cart=[],mode='auto',pend=1,sel=-1,last=null,total=0;
+
+async function boot(){const d=await api('me');me=d.user;store=d.store;me?(me.admin?admin():cashier()):login()}
+function login(){app.innerHTML=`<form class="login" id="lf"><h1 style="color:var(--pu)">${esc(store.shopname||'POS')}</h1><small>${esc(store.address||'')}</small>
+ <label>Username<input name="username" autofocus required></label><label>Password<input name="password" type="password" required></label>
+ <div class="err" id="le"></div><button class="pri">Sign in</button></form>`;
+ $('#lf').onsubmit=async e=>{e.preventDefault();try{await api('login','POST',Object.fromEntries(new FormData(e.target)));boot()}catch(x){$('#le').textContent=x.message}}}
+async function logout(){await api('logout','POST');cart=[];boot()}
+
+/* ---------- Cashier ---------- */
+const unit=i=>mode==='wholesale'||(mode==='auto'&&i.wq>0&&i.qty>=i.wq)?i.whole:i.retail;
+function cashier(){
+ app.innerHTML=`<header><div><h1>${esc(store.shopname)} Point of Sale</h1><small>${esc(store.address)}</small></div><div>${esc(me.name)} <button id="lo">Log out [Esc]</button></div></header>
+ <main class="cash"><section><table id="t"></table><p class="keys">Search [Insert] · Remove [Delete] · Quantity [F11] · Cash [F12] · Pay [Enter in Cash] · Logout [Esc]</p></section>
+ <aside><label>Barcode / SKU (scan)<input id="bc" autofocus autocomplete="off"></label><div class="err" id="msg"></div>
+ <label>Pricing<select id="md"><option value="auto">Auto (wholesale at min. qty)<option value="retail">Retail<option value="wholesale">Wholesale</select></label>
+ <div class="box">Items <b id="n">0</b></div><div class="box">Total Bill <b id="tot">0.00</b></div>
+ <label>Cash<input id="cash" type="number" step="any" min="0"></label><div class="box">Change <b id="chg">0.00</b></div>
+ <button class="pri" id="pay" disabled>Save Transaction</button><button id="rp">Re-print last receipt</button></aside></main>`;
+ $('#lo').onclick=()=>confirm('Log out?')&&logout();
+ $('#bc').onkeydown=e=>{if(e.key==='Enter')add(e.target.value)};
+ $('#md').onchange=e=>{mode=e.target.value;draw()};$('#md').value=mode;
+ $('#cash').oninput=draw;$('#cash').onkeydown=e=>{if(e.key==='Enter')pay()};$('#pay').onclick=pay;
+ $('#rp').onclick=()=>last?receipt(last):alert('No receipt yet.');
+ $('#t').onchange=e=>{if(e.target.classList.contains('q')){const v=parseFloat(e.target.value);if(v>0)cart[e.target.closest('tr').dataset.k].qty=v;draw()}};
+ $('#t').onclick=e=>{const tr=e.target.closest('tr[data-k]');if(!tr)return;sel=+tr.dataset.k;e.target.classList.contains('x')?del(sel):draw()};
+ draw()}
+function draw(){total=cart.reduce((s,i)=>s+unit(i)*i.qty,0);
+ $('#t').innerHTML='<tr><th>#<th>Barcode<th>Product<th>Price<th>Qty<th>Sub-total<th>'+cart.map((i,k)=>`<tr data-k="${k}" class="${k===sel?'sel':''}"><td>${k+1}<td>${esc(i.barcode)}<td>${esc(i.name)}<td>${money(unit(i))}<td><input class="q" type="number" min="0.01" step="any" value="${i.qty}"><td>${money(unit(i)*i.qty)}<td><button class="x">✕</button>`).join('');
+ const c=+$('#cash').value;$('#n').textContent=cart.length;$('#tot').textContent=money(total);$('#chg').textContent=money(c-total);
+ $('#pay').disabled=!cart.length||!(c>=total-1e-6)}
+async function add(code){code=code.trim();if(!code)return;
+ try{const p=await api('product/'+encodeURIComponent(code)),i=cart.find(x=>x.barcode===p.barcode);
+  i?i.qty+=pend:cart.push({barcode:p.barcode,name:p.product_name,qty:pend,retail:+p.MarkUpRetailPrice,whole:+p.MarkUpWholeSalePrice||+p.MarkUpRetailPrice,wq:+p.WholeSaleQuantity});
+  pend=1;$('#msg').textContent='';draw()}catch(e){$('#msg').textContent='Item not found in the database!'}
+ $('#bc').value='';$('#bc').focus()}
+function confirmUser(){return new Promise(res=>{const d=modal(`<form method="dialog"><h3>Confirm removal with your account</h3><input name="u" placeholder="Username" required><input name="p" type="password" placeholder="Password" required><menu><button value="x" formnovalidate>Cancel</button><button value="ok" class="pri">Confirm</button></menu></form>`);
+ d.addEventListener('close',()=>res(false));
+ d.querySelector('form').onsubmit=async e=>{if(e.submitter.value!=='ok')return;const f=e.target;try{await api('verify','POST',{username:f.u.value,password:f.p.value});res(true)}catch(x){alert(x.message)}}})}
+async function del(i){if(i<0||!cart[i]||!await confirmUser())return;cart.splice(i,1);sel=-1;draw()}
+async function pay(){if($('#pay').disabled)return;
+ try{last=await api('checkout','POST',{items:cart.map(({barcode,qty})=>({barcode,qty})),cash:+$('#cash').value,mode});cart=[];sel=-1;$('#cash').value='';draw();receipt(last)}catch(e){alert(e.message)}}
+function receipt(r){const d=modal(`<div id="rc"><h3>${esc(r.store.shopname)}</h3><p>${esc(r.store.address)}<br>Receipt #${esc(r.receipt)}<br>${esc(r.date)} · ${esc(r.cashier)}</p>
+ <table>${r.lines.map(l=>`<tr><td>${esc(l.name)}<br><small>${l.qty} × ${money(l.price)}</small><td>${money(l.qty*l.price)}`).join('')}</table>
+ <p>Total <b>${money(r.bill)}</b><br>Cash ${money(r.cash)}<br>Change ${money(r.change)}</p></div>
+ <menu><button onclick="print()">Print</button><button class="pri" onclick="this.closest('dialog').close()">New transaction</button></menu>`);
+ d.addEventListener('close',()=>$('#bc')?.focus())}
+function search(){const d=modal(`<h3>Search item</h3><input id="sq" placeholder="Barcode or name" autofocus><div id="sr"></div><menu><button onclick="this.closest('dialog').close()">Close</button></menu>`);
+ const go=async()=>{const rows=await api('inventory?q='+encodeURIComponent($('#sq').value));
+  $('#sr').innerHTML=rows.slice(0,50).map(r=>`<div class="res" data-b="${esc(r.barcode)}"><span>${esc(r.product_name)}<br><small>${esc(r.barcode)} · stock ${r.inventory}</small></span><b>${money(r.MarkUpRetailPrice)}</b></div>`).join('')};
+ $('#sq').oninput=go;go();d.onclick=e=>{const b=e.target.closest('.res')?.dataset.b;if(b){d.close();add(b)}}}
+onkeydown=e=>{if(!me||me.admin||document.querySelector('dialog[open]'))return;const k=e.key;
+ if(k==='Insert'){e.preventDefault();search()}
+ else if(k==='F11'){e.preventDefault();const q=parseFloat(prompt('Quantity for the next scanned item:',pend));if(q>0)pend=q}
+ else if(k==='F12'){e.preventDefault();$('#cash').focus()}
+ else if(k==='Delete'&&document.activeElement.tagName!=='INPUT')del(sel>=0?sel:cart.length-1)
+ else if(k==='Escape'&&confirm('Log out?'))logout()};
+
+/* ---------- Admin ---------- */
+const TABS={dashboard:'Dashboard',products:'Products',inventory:'Inventory',sales:'Sales',settings:'Settings'};
+function admin(){app.innerHTML=`<header><div><h1>${esc(store.shopname)}</h1><small>Owner: ${esc(store.owner)} · ${esc(store.address)}</small></div><div>${esc(me.name)} (admin) <button id="lo">Log out</button></div></header>
+ <nav>${Object.entries(TABS).map(([k,v])=>`<button data-t="${k}">${v}</button>`).join('')}</nav><div id="pane"></div>`;
+ $('#lo').onclick=()=>confirm('Log out?')&&logout();$('nav').onclick=e=>e.target.dataset.t&&tab(e.target.dataset.t);tab('dashboard')}
+function tab(t,arg){document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===t));$('#pane').onclick=null;T[t](arg).catch(e=>alert(e.message))}
+const tbl=(cols,rows)=>`<div style="overflow-x:auto"><table><tr>${cols.map(c=>'<th>'+c).join('')}${rows.map(r=>'<tr'+(r.cls?` class="${r.cls}"`:'')+'>'+r.cells.map(c=>'<td>'+c).join('')).join('')}</table></div>`;
+const T={
+async dashboard(){const s=await api('stats');
+ $('#pane').innerHTML=`<h2>Dashboard</h2><div class="stats">${[['Total items',s.items],['Total stock-in (units)',s.stock],['Critical-level items',s.critical,'inventory'],['Sales today (profit)',money(s.today)],['Revenue today',money(s.revenue_today)],['Sales total (profit)',money(s.total)]]
+ .map(([l,v,go])=>`<div class="card" ${go?`style="cursor:pointer" data-go="${go}"`:''}><small>${l}</small><b>${v}</b></div>`).join('')}</div>`;
+ $('#pane').onclick=e=>{const g=e.target.closest('[data-go]');g&&tab('inventory',true)}},
+async products(code){
+ $('#pane').innerHTML=`<h2>Add / Update Product & Stock-in</h2><form id="pf" class="grid">
+ <label>Barcode<input name="barcode" required></label><label>Product name<input name="product_name" required></label><label>Description<input name="description"></label>
+ <label>Category<span class="row"><select name="cat_id" required></select><button type="button" data-add="category">+</button></span></label>
+ <label>Sold / distributed by<span class="row"><select name="sold_type" required></select><button type="button" data-add="sold">+</button></span></label>
+ <label>Original price / capital<input name="unit_price" type="number" step="any" min="0" required></label>
+ <label>Retail price<input name="MarkUpRetailPrice" type="number" step="any" min="0" required></label>
+ <label>Wholesale price<input name="MarkUpWholeSalePrice" type="number" step="any" min="0" required></label>
+ <label>Wholesale min. quantity<input name="WholeSaleQuantity" type="number" step="any" value="6"></label><label>Critical level<input name="critical_level" type="number" step="any" value="5"></label>
+ <h3 class="full">Stock-in (leave packs at 0 to only save product info)</h3>
+ <label>Pieces per pack<input name="pieces" type="number" step="any" value="1"></label><label>No. of packs<input name="packs" type="number" step="any" value="0"></label>
+ <label>Expiration date<input name="expiry" type="date"></label>
+ <label>Distributor<span class="row"><select name="distributor_id"></select><button type="button" data-add="distributor">+</button></span></label>
+ <label>Ref. no.<input name="ref"></label><label>&nbsp;<button class="pri">Save</button></label></form>`;
+ const pf=$('#pf');
+ const fill=async()=>{const L=await api('lookups'),m={cat_id:[L.categories,'category_id','category'],sold_type:[L.sold,'sold_type','sold_type'],distributor_id:[L.distributors,'distributor_id','distributor']};
+  for(const[n,[a,v,t]]of Object.entries(m)){const s=pf.elements[n],cur=s.value;s.innerHTML=(n==='distributor_id'?'<option value="">—':'')+a.map(x=>`<option value="${esc(x[v])}">${esc(x[t])}`).join('');s.value=cur}};
+ await fill();
+ pf.elements.barcode.onchange=async e=>{try{const p=await api('product/'+encodeURIComponent(e.target.value));for(const[k,v]of Object.entries(p))if(pf.elements[k])pf.elements[k].value=v??''}catch{}};
+ pf.onsubmit=async e=>{e.preventDefault();try{await api('products','POST',Object.fromEntries(new FormData(pf)));alert('Saved!');pf.reset()}catch(x){alert(x.message)}};
+ $('#pane').onclick=async e=>{const a=e.target.dataset.add;if(!a)return;const v=prompt('New '+a+':');if(!v)return;
+  await api('lookup/'+a,'POST',{value:v,exp:a==='category'&&confirm('Do products in this category expire?')});fill()};
+ if(code){pf.elements.barcode.value=code;pf.elements.barcode.onchange({target:pf.elements.barcode})}},
+async inventory(crit){
+ $('#pane').innerHTML=`<h2>Inventory</h2><div class="row" style="margin-bottom:10px"><input id="iq" placeholder="Search product / barcode" style="flex:1"><label style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="ic" ${crit===true?'checked':''}>Critical only</label></div><div id="il"></div>`;
+ const go=async()=>{const rows=await api('inventory?q='+encodeURIComponent($('#iq').value)+($('#ic').checked?'&critical=1':''));
+  $('#il').innerHTML=tbl(['Barcode','Product','Description','In stock','Critical','Retail','Wholesale',''],rows.map(r=>({cls:r.inventory<=r.critical_level?'low':'',cells:[esc(r.barcode),esc(r.product_name),esc(r.description),r.inventory,r.critical_level,money(r.MarkUpRetailPrice),money(r.MarkUpWholeSalePrice),`<button data-b="${esc(r.barcode)}">Edit / Re-stock</button>`]})))};
+ $('#iq').oninput=go;$('#ic').onchange=go;await go();$('#pane').onclick=e=>e.target.dataset.b&&tab('products',e.target.dataset.b)},
+async sales(today){
+ $('#pane').innerHTML=`<h2>Sales</h2><label style="max-width:220px">Show<select id="sf"><option value="">All transactions<option value="1">Today only</select></label><div id="sl"></div>`;
+ $('#sf').value=today?'1':'';
+ const go=async()=>{const rows=await api('sales'+($('#sf').value?'?today=1':'')),sum=k=>rows.reduce((s,r)=>s+ +r[k],0);
+  $('#sl').innerHTML=`<div class="stats" style="margin:12px 0"><div class="card"><small>Revenue</small><b>${money(sum('total_bill'))}</b></div><div class="card"><small>Capital</small><b>${money(sum('total_capital'))}</b></div><div class="card"><small>Sales (profit)</small><b>${money(sum('total_bill')-sum('total_capital'))}</b></div></div>`+
+  tbl(['Receipt','Date','Cashier','Total bill','Capital','Cash','Profit'],rows.map(r=>({cells:[esc(r.receipt_no),new Date(r.date).toLocaleString(),esc(r.employee),money(r.total_bill),money(r.total_capital),money(r.cash),money(r.total_bill-r.total_capital)]})))};
+ $('#sf').onchange=go;await go()},
+async settings(){const[u,d]=await Promise.all([api('users'),api('me')]),s=d.store;
+ $('#pane').innerHTML=`<h2>Store settings</h2><form id="sf" class="grid"><label>Establishment name<input name="shopname" value="${esc(s.shopname)}"></label><label>Owner<input name="owner" value="${esc(s.owner)}"></label><label>Address<input name="address" value="${esc(s.address)}"></label><label>&nbsp;<button class="pri">Save settings</button></label></form>
+ <h2>User accounts</h2><form id="uf" class="grid"><label>Name<input name="Name" required></label><label>Address<input name="Address"></label><label>Contact<input name="Contact"></label>
+ <label>Privilege<select name="privilege"><option value="cashier">Cashier<option value="admin">Admin</select></label><label>Username<input name="username" required></label><label>Password<input name="password" type="password" required></label><label>&nbsp;<button class="pri">Add user</button></label></form>
+ <div style="margin-top:12px">${tbl(['Name','Username','Privilege','Contact','Status'],u.map(x=>({cells:[esc(x.Name),esc(x.username),esc(x.privilege),esc(x.Contact),esc(x.status)]})))}</div>`;
+ $('#sf').onsubmit=async e=>{e.preventDefault();try{await api('settings','PUT',Object.fromEntries(new FormData(e.target)));store=(await api('me')).store;alert('Store info updated.')}catch(x){alert(x.message)}};
+ $('#uf').onsubmit=async e=>{e.preventDefault();try{await api('users','POST',Object.fromEntries(new FormData(e.target)));tab('settings')}catch(x){alert(x.message)}}}
+};
+boot();
+</script></body></html>
